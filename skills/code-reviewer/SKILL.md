@@ -240,11 +240,29 @@ Store as `claudeMdFiles[]`.
 **f) Rules files (already loaded in Step 3):**
 Store the contents read in Step 3 as `rulesCommon`, `rulesBackend` (if applicable), `rulesFrontend` (if applicable).
 
-**Parallelization:** Steps (a) through (e) are independent — run as many in parallel as possible. Specifically:
+**g) Shared mock providers:**
+If the PR changes any test files (`*.test.*`, `*.spec.*`), discover the shared mock providers available in the repo. These let Agent 1 apply C-18 (reuse shared mock providers).
+
+1. List candidate mock directories:
+   ```
+   gh api 'repos/windward-ltd/{repo}/contents/tests/mocks' --jq '.[] | .name' 2>/dev/null
+   gh api 'repos/windward-ltd/{repo}/contents/src/tests/mocks' --jq '.[] | .name' 2>/dev/null
+   ```
+   (Both paths exist in different windward repos — try both.)
+2. For each file in either directory whose name matches an entity referenced in the changed test files (heuristic: file basename like `<entity>.mock.ts`, `<entity>s.mock.ts`, or contains a word that appears in the changed test's imports / `describe` titles), fetch its contents:
+   ```
+   gh api 'repos/windward-ltd/{repo}/contents/{path}' --jq '.content' | base64 -d
+   ```
+3. Store as `sharedMocks` — a list of `{ path, content, exportedNames }`. `exportedNames` is the parsed list of `export const <name>` declarations from the file (used by Agent 1 to suggest the exact import).
+
+Skip this prefetch entirely when the PR has no test-file changes.
+
+**Parallelization:** Steps (a) through (g) are independent — run as many in parallel as possible. Specifically:
 - File reads (a) can all be parallel
 - Git history (b) and git blame (c) can run in parallel per file
 - PR comment fetches (d) can run in parallel per file
 - CLAUDE.md discovery (e) can run alongside everything else
+- Shared-mock provider discovery (g) runs alongside everything else when the PR touches tests
 
 ### Step 4: Launch Parallel Analysis Agents
 
@@ -259,6 +277,7 @@ Launch **2 agents in parallel** using the `Agent` tool. Both agents receive all 
 - Git blame per file (`gitBlame[file]`)
 - Previous PR comments per file (`prComments[file]`)
 - CLAUDE.md files (`claudeMdFiles[]`)
+- Shared mock providers (`sharedMocks[]`) — only when PR has test-file changes
 
 #### Agent 1: Windward Rules Analysis (model: sonnet)
 
@@ -289,6 +308,10 @@ You are a code review agent. Analyze the following PR diff against coding rules.
 ## Previous PR Comments
 {for each file: "### <filepath>\n<prComments[file]>" or "No previous PR comments found."}
 
+## Shared Mock Providers (apply C-18)
+{if sharedMocks is non-empty: "The following shared mock providers exist in the repo. If a changed test file defines a local fixture for one of these entities, flag C-18 (WARNING) and suggest importing from the shared path instead.\n" then for each entry: "### <path>\nExports: <comma-joined exportedNames>\n```ts\n<content>\n```"}
+{if sharedMocks is empty AND PR has test changes: "No shared mock providers found at tests/mocks/ or src/tests/mocks/. If a changed test file creates fixtures for common entities (User, Account, Organization, etc.), flag C-18 (WARNING) suggesting the author CREATE a shared provider rather than defining inline."}
+
 ## Rules
 {rulesCommon text}
 {rulesBackend text if applicable}
@@ -303,10 +326,27 @@ For each file in the diff:
 3. Check architecture rules (R-01 through R-10, C-04 through C-08, C-13, C-14): structure, decomposition, layer separation, file placement, error handling
 4. New file placement check: For every new file in the PR, ask: "does this file belong in this directory?" Apply R-09.
 
+#### Pass 1a: JSX expression-container scan (frontend only)
+For every changed `.tsx` component with a `return (...)` JSX tree, walk every `{...}` expression container inside the JSX. Only these shapes are allowed:
+- Bare identifier: `{items}`, `{label}`
+- Member access: `{props.title}`
+- Event-handler prop: `onClick={handleClick}` (function reference being passed)
+
+**Anything else is a R-01 violation** — flag it inline at the line of the violating `{...}`:
+- `{items.map(...)}`, `{items.filter(...)}`, any chained method call
+- `{a ? b : c}`, `{cond && x}`
+- Inline arrow IIFEs `{(() => {...})()}`
+- Inline `new X(...)`, object literals, arithmetic, string concatenation
+
+Do not aggregate these — a `.map()` inside JSX is a per-line WARNING/CRITICAL even if there are multiple in the same return.
+
+#### Pass 1b: React hooks per-call-site scrutiny (frontend only)
+Enumerate every `useMemo(`, `useCallback(`, and `useEffect(` on changed lines. For each one, apply R-12: flag inline when the wrapped computation is a single trivial statement and the dependency array is small/stable. **Each hook gets its own inline comment** — do not roll multiple hooks into a body note even when the same pattern repeats across files.
+
 ### Pass 2: Naming & Conventions (line-by-line on declarations)
 For each file, scan every `const`, `let`, `function`, `interface`, `type`, and `class` declaration on changed lines:
-5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, R-11, R-12, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming
-6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits).
+5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, C-18, R-11, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming, shared-mock reuse
+6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits) and C-18 (shared mock provider reuse using `sharedMocks` data).
 7. Record findings with: rule ID, severity, file path, line number, issue description, code snippet, suggested fix
 
 ### Constraints

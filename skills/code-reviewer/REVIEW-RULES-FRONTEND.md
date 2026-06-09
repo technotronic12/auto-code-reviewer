@@ -14,6 +14,17 @@ Source: 322 comments by technotronic12 across 34 windward-ltd PRs.
 
 Return statements must contain zero logic. Extract all conditionals, mappings, filters, and transformations to named variables above the return.
 
+**Mechanical scan rule** — walk every JSX tree in the `return`. Inside each `{...}` expression container, only these shapes are allowed:
+- A bare identifier: `{items}`, `{label}`
+- A member access: `{props.title}`, `{user.name}`
+- A function call to an event handler being passed as a prop: `onClick={handleClick}`
+
+Everything else is a violation — flag it. Specifically:
+- `{items.map(...)}`, `{items.filter(...)}`, any chained method call → extract to `const mappedItems = ...` above
+- `{a ? b : c}`, `{cond && x}` → extract to a named `const isXxx = ...; const yyyContent = isXxx ? ... : ...`
+- `{(() => { ... })()}` arrow IIFE → extract to a named function above
+- Inline `new X(...)`, object literals, arithmetic, string concatenation → extract
+
 ```tsx
 // BAD
 return (
@@ -25,14 +36,25 @@ return (
   </div>
 );
 
+// BAD — even a single .map() inline is a violation
+return (
+  <Select>
+    {apps.map(app => <MenuItem key={app.id} value={app.id}>{app.name}</MenuItem>)}
+  </Select>
+);
+
 // GOOD
 const activeItems = items.filter(item => item.active);
 const loadingIndicator = isLoading ? <Spinner /> : null;
+const menuItems = apps.map(app => (
+  <MenuItem key={app.id} value={app.id}>{app.name}</MenuItem>
+));
 
 return (
   <div>
     {activeItems.map(item => <Card key={item.id} title={item.name.toUpperCase()} />)}
     {loadingIndicator}
+    <Select>{menuItems}</Select>
   </div>
 );
 ```
@@ -40,6 +62,8 @@ return (
 > "return should be a stupid return as possible"
 > "In general, we try to minimize the logic in `return`. We want the logic to be visible before"
 > "consider extracting it out of the return statement, it is better to see all logic above the return"
+> "extract to a variable outside return and use it here. we should try and not have logic in the return statement as possible (easier to understand the code flow, return is always stupid)"
+> "same here, extract to before return"
 
 ---
 
@@ -272,11 +296,29 @@ useEffect(() => {
 ---
 
 ### R-12: Question unnecessary hooks
-**Severity:** INFO | **Category:** Cleanup
+**Severity:** WARNING | **Category:** Cleanup
 
-Question `useMemo`, `useCallback`, and other optimization hooks when there's no clear performance benefit.
+Question `useMemo`, `useCallback`, and other optimization hooks when there's no clear performance benefit. Apply this **per call site, inline** — every `useMemo`/`useCallback` in the diff is a question to the author at the line, not a single body-level note even if multiple hooks exist.
+
+Flag when ALL of these hold:
+- The wrapped computation is a single statement (map/filter, simple object creation, primitive arithmetic, `new Map(...)`/`new Set(...)`)
+- The dependency array is small (≤2 deps) and the deps are stable references
+- No downstream `React.memo` child or dependency-array consumer relies on referential identity
+
+```tsx
+// BAD — trivial transform, no perf benefit, just noise
+const linkableApps = useMemo(
+  () => apps.filter(app => !!app.loginURL),
+  [apps]
+);
+
+// GOOD — bare expression, same readability, one less hook
+const linkableApps = apps.filter(app => !!app.loginURL);
+```
 
 > "why do you need useMemo here?"
+> "are you sure we need it?"
+> "same here, are you sure we need it?"
 
 ---
 
@@ -392,7 +434,7 @@ Only mark tests as `async` if they actually await something.
 | R-09 | Descriptive variable names for state | WARNING |
 | R-10 | File and folder naming | WARNING |
 | R-11 | Prefer async/await over .then() | INFO |
-| R-12 | Question unnecessary hooks | INFO |
+| R-12 | Question unnecessary hooks | WARNING |
 | R-13 | Use data-testid for selectors | WARNING |
 | R-14 | Don't test native components | WARNING |
 | R-15 | Wrap state changes in act() | WARNING |

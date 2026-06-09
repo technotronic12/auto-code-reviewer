@@ -517,6 +517,34 @@ export const OrganizationModel = model('Organization', OrganizationSchema);
 
 ---
 
+### C-18: Reuse shared mock providers — don't redefine domain fixtures locally
+**Severity:** WARNING | **Category:** Testing
+
+When a test file creates a local fixture for a domain (`User`, `Account`, `Organization`, etc.) that already has a shared mock provider in `tests/mocks/` (or `src/tests/mocks/`), **import from the shared file** instead of redefining. Local redefinition forces a search-and-edit across the repo whenever the underlying type gains a field.
+
+The prefetch in Step 3.5 (`sharedMocks`) provides the list of available providers. For each changed test file, cross-reference the entities being mocked against `sharedMocks` and flag any local redefinition that has a shared equivalent.
+
+```ts
+// BAD — local redefinition of an entity that has a shared provider
+// (src/tests/mocks/frontegg-accounts.mock.ts already exists)
+const mockBaseAccount = {
+  id: 'acc-1',
+  name: 'Acme',
+  applications: [{ id: 'app-1' }, { id: 'app-2' }],
+  ssoConfigurations: [...],
+};
+
+// GOOD — import from the shared mock
+import { mockFronteggAccounts } from 'tests/mocks';
+const [mockAccount] = mockFronteggAccounts;
+```
+
+If no shared mock exists for the domain yet, suggest creating one — the comment should call out both the duplication *and* the missing provider, e.g. *"if no shared mock exists, please add one to `tests/mocks/` and start reusing"*.
+
+> "please don't add new account mocks. I think we should have mocks for users/accounts in the codebase. if not, please add and lets start reusing those (think about it, if we add a new field to the user, we will need to search for user mocks all over the project and edit them)"
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
@@ -538,3 +566,4 @@ export const OrganizationModel = model('Organization', OrganizationSchema);
 | C-15 | `it.each` — 2-3 params max, no `if` inside | WARNING |
 | C-16 | File type suffixes (formatter/helper/utils/service) | INFO |
 | C-17 | Schema/Model singular PascalCase, collection plural snake_case | WARNING |
+| C-18 | Reuse shared mock providers — don't redefine domain fixtures locally | WARNING |
