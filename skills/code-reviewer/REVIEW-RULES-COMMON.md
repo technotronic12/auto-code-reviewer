@@ -125,7 +125,7 @@ Remove comments. This applies to **production code, test files, and mock/fixture
 
 **There is NO "explains the WHY / business rationale" exception.** A comment explaining *why* a branch exists (e.g. `// SSO users have no Frontegg password, so hide the section`) is still a comment — the rationale belongs in a well-named function (`shouldHideResetSection`), the commit message, or the PR description, not inline. Do not downgrade or wave these through as "defensible" — they are WARNING findings.
 
-**Flag each comment on its own line as its own finding.** Do NOT consolidate multiple comments into a single note — the author needs one actionable comment per line to remove.
+**Flag each distinct comment block as its own finding** — a multi-line `//` or `/* */` comment is ONE finding (anchor it at the first line), not one per line. Do NOT consolidate *separate* comments into a single note — each distinct comment needs its own actionable finding, but do NOT explode one comment into many.
 
 ```ts
 // BAD — WHY comment inline

@@ -6,7 +6,7 @@
 #   - opt-out with AUTO_CODE_REVIEW_ON_COMMIT=0 (no need to disable the whole plugin)
 #   - skips noise commits (merges, automatic version bumps, --amend)
 #   - reviews the branch diff, loads only the matching domain rules
-#   - runs on a cheap model in the background so it never blocks the user
+#   - runs in the background so it never blocks the user
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RULES_DIR="$SCRIPT_DIR/../skills/code-reviewer"
@@ -51,7 +51,7 @@ else
 fi
 
 read -r -d '' CONTEXT <<ENDCONTEXT
-POST-COMMIT REVIEW: A commit was just made. Spawn ONE background subagent (Agent tool with run_in_background: true, subagent_type: "general-purpose", model: "haiku") to review the whole branch, then keep working without waiting. Instruct the subagent to:
+POST-COMMIT REVIEW: A commit was just made. Spawn ONE background subagent (Agent tool with run_in_background: true, subagent_type: "general-purpose", model: "sonnet") to review the whole branch, then keep working without waiting. Instruct the subagent to:
 1. Run \`git diff ${DIFF_RANGE} --name-only\` to list changed files, then \`git diff ${DIFF_RANGE}\` for the changes (this is the full branch diff vs its base, not just the last commit).
 2. Load ONLY the rules it needs to keep tokens low: always ${RULES_DIR}/REVIEW-RULES-COMMON.md; add ${RULES_DIR}/REVIEW-RULES-FRONTEND.md only if a .tsx/.jsx or components/stores/hooks file changed; add ${RULES_DIR}/REVIEW-RULES-BACKEND.md only if a backend .ts (services/dal/model/routes/schema) file changed. Do NOT load rule files for domains the branch does not touch.
 3. Apply the loaded rules to the changed lines only and return a short findings list (CRITICAL and WARNING first; skip INFO unless nothing else). If there are no findings, return one line saying the branch is clean.
