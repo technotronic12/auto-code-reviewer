@@ -240,8 +240,16 @@ Store as `claudeMdFiles[]`.
 **f) Rules files (already loaded in Step 3):**
 Store the contents read in Step 3 as `rulesCommon`, `rulesBackend` (if applicable), `rulesFrontend` (if applicable).
 
-**g) Shared mock providers:**
-If the PR changes any test files (`*.test.*`, `*.spec.*`), discover the shared mock providers available in the repo. These let Agent 1 apply C-18 (reuse shared mock providers).
+**g) TypeScript support detection:**
+Check whether the project supports TypeScript. Store as `projectSupportsTypeScript: boolean`.
+```
+gh api repos/windward-ltd/{repo}/contents/tsconfig.json --jq '.name' 2>/dev/null
+```
+If `tsconfig.json` exists → `true`. Otherwise → `false`.
+This flag is passed to Agent 1 to gate C-06 (no new `.js` files) — only flag new `.js` files when the project has TypeScript support.
+
+**h) Shared mock providers:**
+If the PR changes any test files (`*.test.*`, `*.spec.*`), discover the shared mock providers available in the repo. These let Agent 1 apply C-20 (reuse shared mock providers).
 
 1. List candidate mock directories:
    ```
@@ -257,12 +265,12 @@ If the PR changes any test files (`*.test.*`, `*.spec.*`), discover the shared m
 
 Skip this prefetch entirely when the PR has no test-file changes.
 
-**Parallelization:** Steps (a) through (g) are independent — run as many in parallel as possible. Specifically:
+**Parallelization:** Steps (a) through (h) are independent — run as many in parallel as possible. Specifically:
 - File reads (a) can all be parallel
 - Git history (b) and git blame (c) can run in parallel per file
 - PR comment fetches (d) can run in parallel per file
 - CLAUDE.md discovery (e) can run alongside everything else
-- Shared-mock provider discovery (g) runs alongside everything else when the PR touches tests
+- Shared-mock provider discovery (h) runs alongside everything else when the PR touches tests
 
 ### Step 4: Launch Parallel Analysis Agents
 
@@ -276,12 +284,11 @@ Launch **2 agents in parallel** using the `Agent` tool. Both agents receive all 
 - Git history per file (`gitHistory[file]`)
 - Git blame per file (`gitBlame[file]`)
 - Previous PR comments per file (`prComments[file]`)
-- CLAUDE.md files (`claudeMdFiles[]`)
-- Shared mock providers (`sharedMocks[]`) — only when PR has test-file changes
+- CLAUDE.md files (`claudeMdFiles[]`)- Shared mock providers (`sharedMocks[]`) — only when PR has test-file changes
 
 #### Agent 1: Windward Rules Analysis (model: sonnet)
 
-**Additionally receives:** Rules text (`rulesCommon` + `rulesBackend`/`rulesFrontend`)
+**Additionally receives:** Rules text (`rulesCommon` + `rulesBackend`/`rulesFrontend`) and `projectSupportsTypeScript` flag
 
 **Prompt template** — substitute variables from Steps 1-3.5:
 
@@ -292,6 +299,7 @@ You are a code review agent. Analyze the following PR diff against coding rules.
 - Repo: windward-ltd/{repo}
 - PR: #{number}
 - Domain: {backend|frontend|full-stack}
+- Project supports TypeScript: {projectSupportsTypeScript}
 - Changed files: {files list}
 - Diff:
 {full diff}
@@ -308,9 +316,9 @@ You are a code review agent. Analyze the following PR diff against coding rules.
 ## Previous PR Comments
 {for each file: "### <filepath>\n<prComments[file]>" or "No previous PR comments found."}
 
-## Shared Mock Providers (apply C-18)
-{if sharedMocks is non-empty: "The following shared mock providers exist in the repo. If a changed test file defines a local fixture for one of these entities, flag C-18 (WARNING) and suggest importing from the shared path instead.\n" then for each entry: "### <path>\nExports: <comma-joined exportedNames>\n```ts\n<content>\n```"}
-{if sharedMocks is empty AND PR has test changes: "No shared mock providers found at tests/mocks/ or src/tests/mocks/. If a changed test file creates fixtures for common entities (User, Account, Organization, etc.), flag C-18 (WARNING) suggesting the author CREATE a shared provider rather than defining inline."}
+## Shared Mock Providers (apply C-20)
+{if sharedMocks is non-empty: "The following shared mock providers exist in the repo. If a changed test file defines a local fixture for one of these entities, flag C-20 (WARNING) and suggest importing from the shared path instead.\n" then for each entry: "### <path>\nExports: <comma-joined exportedNames>\n```ts\n<content>\n```"}
+{if sharedMocks is empty AND PR has test changes: "No shared mock providers found at tests/mocks/ or src/tests/mocks/. If a changed test file creates fixtures for common entities (User, Account, Organization, etc.), flag C-20 (WARNING) suggesting the author CREATE a shared provider rather than defining inline."}
 
 ## Rules
 {rulesCommon text}
@@ -343,17 +351,27 @@ Do not aggregate these — a `.map()` inside JSX is a per-line WARNING/CRITICAL 
 #### Pass 1b: React hooks per-call-site scrutiny (frontend only)
 Enumerate every `useMemo(`, `useCallback(`, and `useEffect(` on changed lines. For each one, apply R-12: flag inline when the wrapped computation is a single trivial statement and the dependency array is small/stable. **Each hook gets its own inline comment** — do not roll multiple hooks into a body note even when the same pattern repeats across files.
 
+#### Pass 1c: Comment scan (ALL files — production, test, AND mock/fixture)
+Walk every changed line and flag **every** code comment under C-04 — including comments in `*.test.*`, `*.mock.*`, and fixture files, and including comments that explain *why* (business rationale). There is NO "WHY comment is acceptable" exception. **One inline finding per comment** — never consolidate several comments into a single note, and never downgrade a comment to INFO because it "seems defensible" or "adds context". The rationale belongs in a well-named function/variable, the commit message, or the PR description. Skip only license headers and lint-directive comments (`eslint-disable`, `@ts-expect-error`, etc.).
+
+#### Pass 1d: Test-ceremony scan (test files only)
+Enumerate every `vi.mock(` / `jest.mock(` and every `waitFor` / `act(` / `await ...findBy` / manual promise-flush on changed lines.
+- For each mock, apply C-21: ask inline *"are you sure we need to mock this?"* — one comment per mock. Flag hardest when the mocked module is a pure util, a component the test renders, or something a shared provider (e.g. `mockDataProvider`) already covers.
+- For each `waitFor`/`act`/manual promise-flush, apply R-19: flag inline when the awaited thing resolves synchronously or when a single `findBy...` would already await it. AI-generated tests over-add these — challenge each. Do NOT praise `act()`/`waitFor()` usage; scrutinize it.
+
 ### Pass 2: Naming & Conventions (line-by-line on declarations)
 For each file, scan every `const`, `let`, `function`, `interface`, `type`, and `class` declaration on changed lines:
-5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, C-18, R-11, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming, shared-mock reuse
-6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits) and C-18 (shared mock provider reuse using `sharedMocks` data).
+5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, C-20, R-11, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming, shared-mock reuse
+6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits), C-20 (shared mock provider reuse using `sharedMocks` data), C-21 (question every mock — Pass 1d), and C-09 (a repeated `render(...)`/execution call across ≥2 `it` blocks must move into `beforeEach`, even when a `beforeEach` already exists for other setup).
 7. Record findings with: rule ID, severity, file path, line number, issue description, code snippet, suggested fix
 
 ### Constraints
 - Do NOT use any tools — all data is provided above
 - Do NOT flag issues on unchanged code
-- Do NOT flag the same issue multiple times on adjacent lines — consolidate
+- Do NOT flag the same issue multiple times on adjacent lines — consolidate (EXCEPTIONS: comments (C-04), mocks (C-21), hooks (R-12), and JSX expression violations (R-01) are flagged **one finding per occurrence**, never consolidated)
 - Do NOT flag issues that are clearly intentional patterns in the codebase
+- **Do NOT invent exceptions to strict house rules.** C-04 (comments), C-13 (try-catch), and C-21 (mocks) are strict: when you find a violation, flag it and let the author justify — never soften it to INFO or skip it because it "seems defensible", "explains the why", or "adds useful context". The house style treats a needed comment / unquestioned mock as a smell regardless of how reasonable it looks. If you catch yourself writing a rationale for why a violation is acceptable, that IS the signal to flag it.
+- **C-06 gate**: Only flag new `.js` files (C-06) when `projectSupportsTypeScript` is `true`. If the project is JS-only, new `.js` files are expected and should NOT be flagged.
 - Cross-file consistency: When you find a pattern violation in one file, scan ALL other changed files for the same pattern
 - Reuse existing mocks: If a test imports from a shared mock provider, flag any file that redefines the same mock locally
 
@@ -485,6 +503,8 @@ Do NOT flag:
 - General code quality issues unless they violate CLAUDE.md
 - Clearly intentional changes
 - Issues on unmodified lines
+
+**But do NOT use these exclusions to wave through strict-rule violations.** Inline comments (including WHY/rationale comments) in production, test, or mock files are NOT "pedantic nitpicks" or "clearly intentional" — they violate C-04 and must be flagged (Agent 1 owns the per-line C-04/C-21/R-19 findings; do not suppress or contradict them here). "The comment explains useful context" is never a reason to skip it.
 
 ## Constraints
 - Do NOT use any tools — all data is provided above
@@ -790,7 +810,7 @@ Classify each finding as:
 
 | Rules | Fixable? | Notes |
 |-------|----------|-------|
-| C-05 (magic strings), C-06 (no .js), C-04 (comments) | ✅ Auto | Direct text replacements |
+| C-05 (magic strings), C-06 (no .js, TS projects only), C-04 (comments) | ✅ Auto | Direct text replacements. C-06 only applies when project has tsconfig.json |
 | C-01, C-02, C-03, C-11 (naming/types) | ✅ Auto | Rename/extract with clear scope |
 | R-11/R-07 (inline type → interface) | ✅ Auto | Add interface above function + update signature |
 | R-12/R-06 (add return types) | ✅ Auto | Append return type to function signature |

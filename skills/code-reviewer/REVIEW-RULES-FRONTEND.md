@@ -365,7 +365,9 @@ expect(mockOnSubmit).toHaveBeenCalledWith(expectedData);
 ### R-15: Wrap state changes in act()
 **Severity:** WARNING | **Category:** Testing
 
-Every action that alters component state in tests must be wrapped in `act()`.
+Every action that *genuinely* alters component state in tests must be wrapped in `act()`.
+
+**Caveat — this is not license to add `act()` everywhere.** `act()` is required only to silence a real "wrap in act" warning from an un-awaited state update. Do not wrap `userEvent`/`fireEvent` calls (already act-wrapped internally) or synchronous assertions. Gratuitous `act()`/`waitFor()` is itself a finding — see R-19. When flagging a missing `act()`, point at the specific un-awaited state update causing the warning, not the whole test.
 
 > "shouldn't this be wrapped in `act`? please run all of your tests and make sure that we don't have the 'wrap in act' warning"
 
@@ -419,6 +421,33 @@ Only mark tests as `async` if they actually await something.
 
 ---
 
+### R-19: Question unnecessary `waitFor` / `act` / `findBy`
+**Severity:** WARNING | **Category:** Testing
+
+Question every `waitFor`, `act`, and `await findBy...` — AI-generated tests reflexively wrap assertions in async ceremony that isn't needed. Only keep them when the thing being asserted genuinely resolves asynchronously (a state update after a promise, a re-render after a fetch). If the value is already present synchronously, use `getBy...` / a plain `expect` and drop the wrapper.
+
+For **every** `waitFor` / `act` / manual promise-flush on a changed line, ask inline whether it's actually needed. Flag especially:
+- `await waitFor(() => expect(x).toBeInTheDocument())` where `x` renders synchronously → use `getBy`/`findBy` directly
+- `act(async () => { await Promise.all(spy.mock.results...) })` hand-flushing promises → usually `findBy...` already awaits the update
+- a `waitFor` whose callback is a single synchronous `expect`
+
+```tsx
+// SUSPECT — waitFor around a synchronous assertion
+await waitFor(() => expect(getOne).toHaveBeenCalled());
+await act(async () => {
+  await Promise.all(getOne.mock.results.map(result => result.value));
+});
+expect(screen.queryByTestId(TEST_ID.resetButton)).not.toBeInTheDocument();
+
+// OFTEN ENOUGH — findBy awaits the settled state, then assert
+await screen.findByTestId(TEST_ID.rolesField);
+expect(screen.queryByTestId(TEST_ID.resetButton)).not.toBeInTheDocument();
+```
+
+> "please check that you actually need these waitFor's, Claude tends to push them without any reason."
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
@@ -434,12 +463,13 @@ Only mark tests as `async` if they actually await something.
 | R-09 | Descriptive variable names for state | WARNING |
 | R-10 | File and folder naming | WARNING |
 | R-11 | Prefer async/await over .then() | INFO |
-| R-12 | Question unnecessary hooks | WARNING |
+| R-12 | Question unnecessary hooks | INFO |
 | R-13 | Use data-testid for selectors | WARNING |
 | R-14 | Don't test native components | WARNING |
-| R-15 | Wrap state changes in act() | WARNING |
+| R-15 | Wrap *genuine* state changes in act() (not gratuitously — see R-19) | WARNING |
 | R-16 | Don't return render result unless used | INFO |
 | R-17 | No redundant return types on callbacks | INFO |
 | R-18 | Tests shouldn't be async unless needed | INFO |
+| R-19 | Question unnecessary `waitFor` / `act` / `findBy` | WARNING |
 
 > See also: **REVIEW-RULES-COMMON.md** for C-01 through C-12 (types, naming, cleanup, testing basics)

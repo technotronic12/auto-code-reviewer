@@ -118,21 +118,41 @@ const permissionByResourceAndAccessor = new Map();  // key: "resourceId:accessor
 
 ## Code Cleanup
 
-### C-04: Remove comments
+### C-04: Remove comments — code must explain itself
 **Severity:** WARNING | **Category:** Cleanup
 
-No comments in production code. Extract logic to a descriptively-named function instead.
+Remove comments. This applies to **production code, test files, and mock/fixture files alike** — not just production. A comment is a code smell: **if a comment is needed, it means the code isn't clear enough.** Fix the code, don't annotate it — extract logic to a descriptively-named function, rename a variable to say what it holds, or simplify the expression until the comment is redundant.
+
+**There is NO "explains the WHY / business rationale" exception.** A comment explaining *why* a branch exists (e.g. `// SSO users have no Frontegg password, so hide the section`) is still a comment — the rationale belongs in a well-named function (`shouldHideResetSection`), the commit message, or the PR description, not inline. Do not downgrade or wave these through as "defensible" — they are WARNING findings.
+
+**Flag each comment on its own line as its own finding.** Do NOT consolidate multiple comments into a single note — the author needs one actionable comment per line to remove.
 
 ```ts
-// BAD
-// Check if the user has permission to delete
-if (user.role === 'admin' && org.status !== 'active') { ... }
+// BAD — WHY comment inline
+// The reset link only matters for password users; SSO users authenticate via their IdP.
+if (isLoading || isSSO) {
+  return null;
+}
 
-// GOOD
-if (canDeleteOrganization(user, org)) { ... }
+// GOOD — the name carries the rationale, no comment needed
+if (isLoading || isResetLinkIrrelevant) {
+  return null;
+}
+```
+
+```ts
+// BAD — comment in a test / mock file
+// user-1 is federated in account-1's SSO config, so they count as an SSO user
+const mockSSOUser = mockFronteggUsers[0];
+
+// GOOD — encode the fact in the name
+const mockFederatedSSOUser = mockFronteggUsers[0];
 ```
 
 > "please remove all comments"
+> "remove, the code should explain all these comments. if they are needed, it means the code is not clear enough."
+> "remove comment and make the code simpler"
+> "remove, code should explain those" (on a mock file)
 > "maybe this logic should be extracted to a function with a meaningful name rather than adding a comment?"
 
 ---
@@ -159,10 +179,12 @@ expect(error.message).toBe(ACCOUNT_ALREADY_EXISTS);
 
 ---
 
-### C-06: No new .js files
+### C-06: No new .js files (TypeScript projects only)
 **Severity:** CRITICAL | **Category:** Cleanup
 
 All new files must be TypeScript (.ts or .tsx). If modifying a .js file significantly, convert to .ts.
+
+**Applies only when the project supports TypeScript.** Before flagging, check for `tsconfig.json` in the repo root. If it exists, the project supports TS and new files should be `.ts`. If there is no `tsconfig.json`, the project is JS-only and new `.js` files are expected — do NOT flag.
 
 > "please, do not add new `.js` files. We have Typescript now."
 
@@ -202,10 +224,12 @@ import { helper } from '/utils/helper';
 
 ---
 
-### C-08: Linebreak formatting — especially before `if` statements
+### C-08: Linebreak formatting — before `if` and between logical sections
 **Severity:** WARNING | **Category:** Cleanup
 
-Add a linebreak before `if` statements — this makes branching points in the code easy to spot when scanning vertically. Also add a linebreak before `expect` in tests (exception: two-liner tests). Remove redundant consecutive linebreaks. No linebreaks between imports within the same group.
+Add a linebreak before `if` statements **only when there is code above the `if`** — this makes branching points easy to spot when scanning vertically. Do NOT add a linebreak when the `if` is the first statement in a function, block, or expression body (no preceding code = no linebreak needed). Also add a linebreak before `expect` in tests (exception: two-liner tests). Remove redundant consecutive linebreaks. No linebreaks between imports within the same group.
+
+Also add linebreaks between **logical sections** within a function body. A "section" is a group of related declarations (e.g., all `useState` calls, then a blank line, then all derived values from hooks, then computed/transformed values). This distinguishes "simple declarations" from "calls that execute logic or derive state."
 
 ```ts
 // BAD — if blends into surrounding code
@@ -220,12 +244,42 @@ const voiId = voi.id.toString();
 if (!voisAccessorsMap.has(voiId)) {
   voisAccessorsMap.set(voiId, []);
 }
+
+// GOOD — if is first in the function body: no linebreak needed
+function processItem(item: Item): void {
+  if (!item.isValid) {
+    return;
+  }
+  doSomething(item);
+}
+
+// GOOD — if is first inside a block (e.g. useEffect callback): no linebreak needed
+useEffect(() => {
+  if (!planIds.length) {
+    return;
+  }
+  fetchData();
+}, [planIds]);
+```
+
+```tsx
+// BAD — all declarations clumped together, hard to see what's state vs derived
+const [expanded, setExpanded] = useState(false);
+const { features } = usePlansWithFeatures(expanded ? planIds : []);
+const summaryText = getSummaryText(expanded, features.length);
+
+// GOOD — blank line between useState declarations and hook calls
+const [expanded, setExpanded] = useState(false);
+
+const { features } = usePlansWithFeatures(expanded ? planIds : []);
+const summaryText = getSummaryText(expanded, features.length);
 ```
 
 > "linebreak above if"
 > "linebrak above if"
 > "return above expect (I make an exception when the test is a two-liner)"
 > "redundant linebreak"
+> "linebreak will help distinguishing between the const declarations and the function"
 
 ---
 
@@ -235,6 +289,8 @@ if (!voisAccessorsMap.has(voiId)) {
 **Severity:** CRITICAL | **Category:** Testing
 
 When multiple tests share setup (mocks, stubs, renders) **or the same execution call**, extract to `beforeEach`. Group related tests under `describe`. This applies to mock setup AND to the function-under-test call when multiple tests invoke the same call and then assert different aspects of the result.
+
+**A pre-existing `beforeEach` does NOT mean C-09 is satisfied.** Check the `it` bodies too: if a `render(...)` / `renderX()` helper call or the function-under-test call is repeated in ≥2 `it` blocks, it still belongs in `beforeEach` — even when a `beforeEach` already exists for other setup (mock resets, `useNotify` wiring). Extracting the render helper to a named function is not enough; the *call* to it must move into `beforeEach`. Flag this even when only the invocation (not the setup) is duplicated.
 
 ```ts
 // GOOD (backend) — mock setup in beforeEach
@@ -286,6 +342,7 @@ describe('DeleteOrganizationForm', () => {
 > "consider grouping these tests under a describe and do this rendering in a beforeEach"
 > "extract the rendering and the confirmButton lookup to a beforeEach"
 > "then, you can extract `const organizationDeletion = await controller.create(mockData, mockReq);` to beforeEach"
+> "extract to a beforeEach" (on a repeated `renderButton()` call, where a `beforeEach` for mock resets already existed)
 
 ---
 
@@ -517,7 +574,70 @@ export const OrganizationModel = model('Organization', OrganizationSchema);
 
 ---
 
-### C-18: Reuse shared mock providers — don't redefine domain fixtures locally
+### C-18: Extract intermediate variables from complex chains
+**Severity:** WARNING | **Category:** Cleanup
+
+When building a value through chained operations (spread + sort, filter + map, etc.), break the chain into named intermediate steps. This makes each step readable in isolation and gives the intermediate collection a searchable name.
+
+```ts
+// BAD — two transformations in one line; hard to scan what's happening
+const features = [...aggregatedFeatureByKey.values()].sort((a, b) =>
+  a.feature.name.localeCompare(b.feature.name)
+);
+
+// GOOD — name the unsorted collection first, then sort it
+const allFeatures = [...aggregatedFeatureByKey.values()];
+const features = allFeatures.sort((a, b) =>
+  a.feature.name.localeCompare(b.feature.name)
+);
+```
+
+> "extract to a meaningful variable so it will be easy to understand what happens here"
+
+---
+
+### C-19: Simplify deeply nested conditional blocks
+**Severity:** WARNING | **Category:** Cleanup
+
+When a block has more than two levels of nested `if` statements, it's a signal to simplify. Use early returns, combine conditions, or extract the block to a function. Deep nesting makes it hard to understand what each branch does without holding the entire tree in your head.
+
+```ts
+// BAD — three levels of nesting
+for (const plan of plans) {
+  for (const feature of plan.features ?? []) {
+    const existing = map.get(feature.key);
+    if (existing) {
+      if (!existing.planNames.includes(plan.name)) {
+        existing.planNames.push(plan.name);
+      }
+    } else {
+      map.set(feature.key, { feature, planNames: [plan.name] });
+    }
+  }
+}
+
+// GOOD — flatten with early return / combine conditions
+for (const plan of plans) {
+  for (const feature of plan.features ?? []) {
+    const existing = map.get(feature.key);
+
+    if (!existing) {
+      map.set(feature.key, { feature, planNames: [plan.name] });
+      continue;
+    }
+
+    if (!existing.planNames.includes(plan.name)) {
+      existing.planNames.push(plan.name);
+    }
+  }
+}
+```
+
+> "this block is unreadable, lets make it clearer"
+
+---
+
+### C-20: Reuse shared mock providers — don't redefine domain fixtures locally
 **Severity:** WARNING | **Category:** Testing
 
 When a test file creates a local fixture for a domain (`User`, `Account`, `Organization`, etc.) that already has a shared mock provider in `tests/mocks/` (or `src/tests/mocks/`), **import from the shared file** instead of redefining. Local redefinition forces a search-and-edit across the repo whenever the underlying type gains a field.
@@ -545,6 +665,31 @@ If no shared mock exists for the domain yet, suggest creating one — the commen
 
 ---
 
+### C-21: Question every mock — don't mock what you can leave real
+**Severity:** WARNING | **Category:** Testing
+
+Question every `vi.mock` / `jest.mock` (and `vi.spyOn` used to stub) — the same way C-13 questions every `try-catch`. A mock is only justified when the real thing is a genuine boundary (network, timers, a module with side effects on import) or is impossible to drive in a test. Mocking a module that would work fine unmocked adds setup noise, couples the test to implementation, and hides real integration breakage. AI-generated tests over-mock by reflex — challenge each one.
+
+For **every** `vi.mock(...)` / `jest.mock(...)` on a changed line, ask inline: *"are you sure we need to mock this?"* — one comment per mock. Flag especially when the mocked module is a pure util, a component the test renders, or something already covered by a shared test provider (e.g. `mockDataProvider`).
+
+```ts
+// SUSPECT — mocking a pure util the test could just call
+vi.mock('utils/common.util', () => ({ fetch: vi.fn() }));
+
+// SUSPECT — mocking react-admin wholesale to stub one hook
+vi.mock('react-admin', async () => {
+  const actual = await vi.importActual<typeof import('react-admin')>('react-admin');
+  return { ...actual, useNotify: vi.fn() };
+});
+
+// OFTEN BETTER — drive the real thing, assert on observable behavior
+```
+
+> "are you sure we need to mock it?"
+> "same questions about the two mocks in this file also"
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
@@ -552,11 +697,11 @@ If no shared mock exists for the domain yet, suggest creating one — the commen
 | C-01 | No `I` prefix on interfaces (unless project convention) | WARNING |
 | C-02 | Avoid `any` | WARNING |
 | C-03 | Descriptive variable names | WARNING |
-| C-04 | Remove comments | WARNING |
+| C-04 | Remove comments (prod + test + mock; no WHY exception) | WARNING |
 | C-05 | Extract magic strings to constants | CRITICAL |
 | C-06 | No new .js files | CRITICAL |
 | C-07 | Import ordering and absolute paths | INFO |
-| C-08 | Linebreak formatting — especially before `if` | WARNING |
+| C-08 | Linebreak formatting — before `if` and between sections | WARNING |
 | C-09 | Extract test setup to beforeEach | CRITICAL |
 | C-10 | Reuse test data with mock/actual prefix | CRITICAL |
 | C-11 | Rename generic `result` | WARNING |
@@ -566,4 +711,7 @@ If no shared mock exists for the domain yet, suggest creating one — the commen
 | C-15 | `it.each` — 2-3 params max, no `if` inside | WARNING |
 | C-16 | File type suffixes (formatter/helper/utils/service) | INFO |
 | C-17 | Schema/Model singular PascalCase, collection plural snake_case | WARNING |
-| C-18 | Reuse shared mock providers — don't redefine domain fixtures locally | WARNING |
+| C-18 | Extract intermediate variables from complex chains | WARNING |
+| C-19 | Simplify deeply nested conditional blocks | WARNING |
+| C-20 | Reuse shared mock providers — don't redefine domain fixtures locally | WARNING |
+| C-21 | Question every mock — don't mock what you can leave real | WARNING |
