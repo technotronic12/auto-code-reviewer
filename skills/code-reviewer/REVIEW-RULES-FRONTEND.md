@@ -463,7 +463,7 @@ expect(screen.queryByTestId(TEST_ID.resetButton)).not.toBeInTheDocument();
 | R-09 | Descriptive variable names for state | WARNING |
 | R-10 | File and folder naming | WARNING |
 | R-11 | Prefer async/await over .then() | INFO |
-| R-12 | Question unnecessary hooks | INFO |
+| R-12 | Question unnecessary hooks | WARNING |
 | R-13 | Use data-testid for selectors | WARNING |
 | R-14 | Don't test native components | WARNING |
 | R-15 | Wrap *genuine* state changes in act() (not gratuitously — see R-19) | WARNING |
