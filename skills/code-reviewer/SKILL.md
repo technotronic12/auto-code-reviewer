@@ -1,6 +1,6 @@
 ---
-name: code-review
-description: Review pull requests against personalized coding standards. Use when asked to review a PR, check code changes, or /review-pr.
+name: auto-code-reviewer
+description: Review pull requests against technotronic12's personalized coding standards. Use when asked to review a PR, check code changes, or /auto-code-reviewer. Distinct from Anthropic's official /code-review.
 allowed-tools: Agent, Read, Glob, Grep, Edit, AskUserQuestion, Bash(brew:*), Bash(command:*), Bash(which:*), Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr checkout:*), Bash(gh pr comment:*), Bash(gh pr review:*), Bash(gh api:*), Bash(git diff:*), Bash(git log:*), Bash(git blame:*), Bash(git checkout:*), Bash(git fetch:*), Bash(git add:*), Bash(git commit:*), Bash(git push:*), Bash(gh pr list:*), Bash(gh search:*), Bash(gh auth:*), mcp__github__pull_request_read, mcp__github__pull_request_review_write, mcp__github__add_comment_to_pending_review, mcp__github__get_file_contents
 ---
 

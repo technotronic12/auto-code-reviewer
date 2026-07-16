@@ -1,18 +1,49 @@
 #!/bin/bash
-# Post-commit hook: detects git commit and injects review instruction as context
+# PostToolUse hook: after a real git commit, ask the agent to spawn a CHEAP background
+# subagent that reviews just that commit against the relevant rules.
+#
+# Token budget is the reason this was disabled before, so this version is frugal:
+#   - opt-out with AUTO_CODE_REVIEW_ON_COMMIT=0 (no need to disable the whole plugin)
+#   - skips noise commits (merges, automatic version bumps, --amend)
+#   - reviews only the last commit's diff, loads only the matching domain rules
+#   - runs on a cheap model in the background so it never blocks the user
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RULES_DIR="$SCRIPT_DIR/../skills/code-reviewer"
 
+# Opt-out switch — lighter than disabling the plugin (which also drops the safety guard).
+case "${AUTO_CODE_REVIEW_ON_COMMIT:-1}" in
+  0|false|no|off) exit 0 ;;
+esac
+
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
 
-if echo "$COMMAND" | grep -qE 'git commit '; then
-  read -r -d '' CONTEXT <<ENDCONTEXT
-POST-COMMIT REVIEW REQUIRED: A commit was just made. You MUST spawn a BACKGROUND subagent (using the Agent tool with run_in_background: true and subagent_type: "general-purpose") to review the last commit. The subagent should: 1) Run git diff HEAD~1 to get the changes, 2) Read ${RULES_DIR}/REVIEW-RULES-COMMON.md and the appropriate backend/frontend rules from ${RULES_DIR}/, 3) Apply those rules to the changed files, 4) Return a summary of findings. After spawning the background agent, continue with the users work without waiting. When the agent completes, present the findings to the user.
-ENDCONTEXT
-  jq -n --arg ctx "$CONTEXT" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}'
+# Only react to a real commit, and never to --amend (re-reviews the same work).
+if ! echo "$COMMAND" | grep -qE 'git\s+commit'; then
+  exit 0
+fi
+if echo "$COMMAND" | grep -qE 'git\s+commit\b.*--amend'; then
   exit 0
 fi
 
+# Skip commits that carry nothing worth reviewing (cheap, no tokens spent):
+# merge commits (2+ parents) and automatic version bumps.
+PARENTS=$(git rev-list --parents -n 1 HEAD 2>/dev/null | wc -w | tr -d ' ')
+if [ "${PARENTS:-0}" -gt 2 ]; then
+  exit 0
+fi
+SUBJECT=$(git log -1 --pretty=%s 2>/dev/null)
+if echo "$SUBJECT" | grep -qiE 'automatic version increase|bump version|version bump'; then
+  exit 0
+fi
+
+read -r -d '' CONTEXT <<ENDCONTEXT
+POST-COMMIT REVIEW: A commit was just made. Spawn ONE background subagent (Agent tool with run_in_background: true, subagent_type: "general-purpose", model: "haiku") to review only this commit, then keep working without waiting. Instruct the subagent to:
+1. Run \`git diff HEAD~1 --name-only\` to list changed files, then \`git diff HEAD~1\` for the changes.
+2. Load ONLY the rules it needs to keep tokens low: always ${RULES_DIR}/REVIEW-RULES-COMMON.md; add ${RULES_DIR}/REVIEW-RULES-FRONTEND.md only if a .tsx/.jsx or components/stores/hooks file changed; add ${RULES_DIR}/REVIEW-RULES-BACKEND.md only if a backend .ts (services/dal/model/routes/schema) file changed. Do NOT load rule files for domains this commit does not touch.
+3. Apply the loaded rules to the changed lines only and return a short findings list (CRITICAL and WARNING first; skip INFO unless nothing else). If there are no findings, return one line saying the commit is clean.
+When the subagent finishes, surface its findings to the user concisely.
+ENDCONTEXT
+jq -n --arg ctx "$CONTEXT" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}'
 exit 0
