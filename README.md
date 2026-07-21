@@ -4,7 +4,7 @@ A Claude Code plugin that automatically reviews your commits against 57 coding s
 
 ## What's Included
 
-- **Code Review Skill** — review PRs, branches, or files on demand (`/auto-code-reviewer:code-reviewer`)
+- **Code Review Skill** — review PRs, branches, or files on demand (`/auto-code-reviewer`)
 - **Post-Commit Hook** — automatically spawns a background review agent after every commit
 - **57 Rules** across 3 rule sets:
   - **Common** (C-01 to C-17): Types, naming, code cleanup, error handling, testing
@@ -71,7 +71,7 @@ Findings are deduplicated, merged, and presented grouped by file and sorted by s
 
 ## Updating Rules
 
-Edit the rule files in `skills/code-reviewer/`:
+Edit the rule files in `skills/auto-code-reviewer/`:
 - `REVIEW-RULES-COMMON.md` — rules for all code
 - `REVIEW-RULES-BACKEND.md` — backend-specific rules
 - `REVIEW-RULES-FRONTEND.md` — frontend-specific rules
@@ -88,7 +88,7 @@ auto-code-reviewer/
 │   ├── plugin.json              # Plugin manifest
 │   └── marketplace.json         # Marketplace registry
 ├── skills/
-│   └── code-reviewer/
+│   └── auto-code-reviewer/
 │       ├── SKILL.md             # Complete review workflow
 │       ├── REVIEW-RULES.md      # Rules index
 │       ├── REVIEW-RULES-COMMON.md

@@ -9,7 +9,7 @@
 #   - runs in the background so it never blocks the user
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-RULES_DIR="$SCRIPT_DIR/../skills/code-reviewer"
+RULES_DIR="$SCRIPT_DIR/../skills/auto-code-reviewer"
 
 # Opt-out switch — lighter than disabling the plugin (which also drops the safety guard).
 case "${AUTO_CODE_REVIEW_ON_COMMIT:-1}" in
