@@ -359,6 +359,15 @@ Enumerate every `vi.mock(` / `jest.mock(` and every `waitFor` / `act(` / `await 
 - For each mock, apply C-21: ask inline *"are you sure we need to mock this?"* — one comment per mock. Flag hardest when the mocked module is a pure util, a component the test renders, or something a shared provider (e.g. `mockDataProvider`) already covers.
 - For each `waitFor`/`act`/manual promise-flush, apply R-19: flag inline when the awaited thing resolves synchronously or when a single `findBy...` would already await it. AI-generated tests over-add these — challenge each. Do NOT praise `act()`/`waitFor()` usage; scrutinize it.
 
+#### Pass 1e: Type-assertion scan (ALL files) — HIGHEST PRIORITY on TS-bump / "fix type errors" PRs
+Enumerate every `as X` cast and every non-null assertion (`!`) on changed lines. For **each one**, apply C-22: ask inline *"why the cast?"* — **one comment per occurrence, never consolidated into a single note**, exactly like C-04/C-21. Do NOT downgrade or skip a cast because the PR description already justifies it — a well-argued writeup must not lower per-finding scrutiny (this is the specific failure mode that let 9 casts through on mav-scs #83). For each, name the better path per C-22's table: fix the upstream declaration, `Boolean(x)` instead of `as boolean`, a typed `const` instead of an inline `as T`, or assert `!` once at the source. Flag hardest when the cast **lies** (e.g. `as string[]` on a `(string | undefined)[]`, `as boolean` on a non-boolean `&&` chain). Skip only `as const` and `expect(...)` test matchers.
+
+#### Pass 1f: Fixture-data scan (mock/fixture files) — do NOT whitelist `__mocks__` as clean
+For every changed `*.mock.*` / `__mocks__/` file, look at **value** changes (field renamed, property dropped, array→scalar), not just comments. Apply C-24: flag each changed fixture block with *"why the data change — is the fixture still valid?"* This is separate from any C-04 comment finding in the same file. A fixture edited only to satisfy `tsc` can silently drift from the real data shape.
+
+#### Pass 1g: Tooling-bump guard (package.json only)
+If the diff bumps a compiler/linter in `package.json` (`typescript`, `eslint`, `@typescript-eslint/*`), apply C-25: check the `scripts` block for a `typecheck` / `tsc --noEmit` (or `lint`) step and whether CI runs it. If absent, flag WARNING — "add a build/CI guard so this class of error can't creep back". Especially when the PR also fixes a batch of errors the bump exposed (that batch accumulated *because* nothing enforced the check).
+
 ### Pass 2: Naming & Conventions (line-by-line on declarations)
 For each file, scan every `const`, `let`, `function`, `interface`, `type`, and `class` declaration on changed lines:
 5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, C-20, R-11, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming, shared-mock reuse
@@ -368,9 +377,9 @@ For each file, scan every `const`, `let`, `function`, `interface`, `type`, and `
 ### Constraints
 - Do NOT use any tools — all data is provided above
 - Do NOT flag issues on unchanged code
-- Do NOT flag the same issue multiple times on adjacent lines — consolidate (EXCEPTIONS: comments (C-04), mocks (C-21), hooks (R-12), and JSX expression violations (R-01) are flagged **one finding per occurrence**, never consolidated)
+- Do NOT flag the same issue multiple times on adjacent lines — consolidate (EXCEPTIONS: comments (C-04), mocks (C-21), type assertions/`as`/`!` (C-22), hooks (R-12), and JSX expression violations (R-01) are flagged **one finding per occurrence**, never consolidated)
 - Do NOT flag issues that are clearly intentional patterns in the codebase
-- **Do NOT invent exceptions to strict house rules.** C-04 (comments), C-13 (try-catch), and C-21 (mocks) are strict: when you find a violation, flag it and let the author justify — never soften it to INFO or skip it because it "seems defensible", "explains the why", or "adds useful context". The house style treats a needed comment / unquestioned mock as a smell regardless of how reasonable it looks. If you catch yourself writing a rationale for why a violation is acceptable, that IS the signal to flag it.
+- **Do NOT invent exceptions to strict house rules.** C-04 (comments), C-13 (try-catch), C-21 (mocks), and C-22 (type assertions) are strict: when you find a violation, flag it and let the author justify — never soften it to INFO, consolidate it into a single summary note, or skip it because it "seems defensible", "explains the why", "adds useful context", or "the PR description already justifies it". The house style treats a needed comment / unquestioned mock / unexplained cast as a smell regardless of how reasonable it looks. If you catch yourself writing a rationale for why a violation is acceptable, that IS the signal to flag it.
 - **C-06 gate**: Only flag new `.js` files (C-06) when `projectSupportsTypeScript` is `true`. If the project is JS-only, new `.js` files are expected and should NOT be flagged.
 - Cross-file consistency: When you find a pattern violation in one file, scan ALL other changed files for the same pattern
 - Reuse existing mocks: If a test imports from a shared mock provider, flag any file that redefines the same mock locally

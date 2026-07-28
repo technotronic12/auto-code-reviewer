@@ -690,6 +690,95 @@ vi.mock('react-admin', async () => {
 
 ---
 
+### C-22: Question every type assertion — `as` and `!`
+**Severity:** WARNING | **Category:** Types
+
+Question every `as X` cast and every non-null assertion (`!`) — the same way C-13 questions every `try-catch` and C-21 questions every mock. A cast is a claim the compiler **cannot verify**; a `!` silences exactly the null-safety diagnostic the compiler just raised. Both are the top smell in a TypeScript-version bump or any "fix the type errors" PR, because they suppress real findings instead of resolving them.
+
+For **every** `as` / `!` on a changed line, ask inline: *"why the cast?"* — **one comment per occurrence, never consolidated** (do NOT roll them into a single "assertions remain" note, even when the PR description already justifies them — a well-argued writeup must not lower per-finding scrutiny). Push for the specific alternative:
+
+| Situation | Better than a cast |
+|-----------|-------------------|
+| Wrong declaration upstream | Fix the declaration (e.g. `vesselId: Maybe<string>`), which deletes casts at every call site |
+| Truthy/falsy value cast to `boolean` | `Boolean(x)` — not `x as boolean` |
+| Inline `as T` on a built value | Extract a typed variable: `const jobs: Array<T> = ...` |
+| `!` on a value that "is always set" | Assert once at the source where the value is built, or narrow with a guard |
+| A cast that **lies** (`as string[]` on a `(string \| undefined)[]`) | Flag hardest — the asserted type is not the real type |
+
+```ts
+// SUSPECT — cast hides that the array can contain undefined
+new Set(config.areaTypes?.flatMap(t => map.get(t)?.map(({ id }) => id)) as string[]);
+
+// SUSPECT — expression isn't actually boolean
+return (isBaseFiltered && inAreaTypes) as boolean;   // → Boolean(isBaseFiltered && inAreaTypes)
+
+// SUSPECT — inline cast on a mapped result
+return actions.map(a => ({ ... })) as Array<VesselRiskCalculatorJob>;  // → typed const instead
+```
+
+> "why do we need `as string` here?"
+> "Set is not string[]"
+> "Boolean(isBaseFiltered && inAreaTypes)"
+> "this seems redundant, vesselId should be set as string... assert `vesselId!` ... or maybe even in an earlier place where we build deleteActions"
+> "consider extracting this one to a variable with a type instead of casting"
+> "can we do something better here?"
+
+---
+
+### C-23: No redundant optional — `?` and `Maybe`/`| undefined` together
+**Severity:** INFO | **Category:** Types
+
+`?:` already adds `| undefined`. Combining it with `Maybe<T>` (`T | null`) or `| undefined` is redundant noise — pick one. And when you catch a redundant-optional, question whether the field is *actually* nullable at runtime: often the real fix is to look at the data and make it non-optional, not to pile on modifiers.
+
+```ts
+// BAD — doubly optional
+vesselId?: Maybe<string>;   // ? gives undefined, Maybe gives | null
+
+// GOOD — one of:
+vesselId?: string;          // if it can be absent
+vesselId: Maybe<string>;    // if it's always present but nullable
+vesselId: string;           // if the data always has it — verify first
+```
+
+> "I think `Maybe` is redundant, `?` indicates exactly that. Can we please look at the data and check if we always have vesselId or not? I think it will be easy to verify, no?"
+
+---
+
+### C-24: Question changes to fixture DATA, not just its type
+**Severity:** WARNING | **Category:** Testing
+
+Do NOT treat `__mocks__/` and `*.mock.ts` files as automatically clean. When a **value** in a fixture changes — a field renamed (`_id` → `id`), a property dropped (`createDate`), an array collapsed to a scalar — ask *"why the data change, and is the fixture still valid?"* A fixture edit made only to satisfy the compiler can silently drift the test away from the real data shape it's meant to represent.
+
+Flag the **value** change (one comment per changed fixture block), separately from any C-04 comment finding in the same file.
+
+```ts
+// SUSPECT — was the field really wrong, or did we just rename it to pass tsc?
+-  _id: '641896f5...',
++  id: '641896f5...',
+-  createDate: '2023-03-20T18:37:11.753+02:00',
+```
+
+> "are you sure it is ok? why do we do the change?"
+
+---
+
+### C-25: A tooling bump needs a build/CI guard against regression
+**Severity:** WARNING | **Category:** Cleanup
+
+When a PR bumps a compiler or linter (`typescript`, `eslint`, `@typescript-eslint/*`) in `package.json` **and** fixes a batch of errors it exposed, check that a guard exists so the same class of error can't creep back: a `typecheck` / `tsc --noEmit` (or `lint`) step wired into the build or CI. If none exists, flag it — the errors accumulated invisibly precisely because nothing enforced the check.
+
+Note ordering: a check belongs *before* the build, not in a `prebuild` hook when `prepublish` already runs `rimraf lib && build`.
+
+```jsonc
+// package.json — bump present, but no typecheck script/CI step → flag
+"typescript": "^5.9.3",
+"scripts": { "build": "babel src --out-dir lib" }   // add "typecheck": "tsc --noEmit"
+```
+
+> "lets add `npx tsc --noEmit` (or similar) to the build command so we will catch TS errors on build time and not allow any more TS errors creeping up on us here."
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
@@ -715,3 +804,7 @@ vi.mock('react-admin', async () => {
 | C-19 | Simplify deeply nested conditional blocks | WARNING |
 | C-20 | Reuse shared mock providers — don't redefine domain fixtures locally | WARNING |
 | C-21 | Question every mock — don't mock what you can leave real | WARNING |
+| C-22 | Question every type assertion (`as` / `!`) — one per occurrence | WARNING |
+| C-23 | No redundant optional (`?` + `Maybe`/`\| undefined`) | INFO |
+| C-24 | Question changes to fixture DATA, not just its type | WARNING |
+| C-25 | Tooling bump (TS/eslint) needs a build/CI guard | WARNING |
