@@ -779,6 +779,43 @@ Note ordering: a check belongs *before* the build, not in a `prebuild` hook when
 
 ---
 
+### C-26: Push the caller's guard into the callee — and pass the object, not its fields
+**Severity:** WARNING | **Category:** Structure
+
+When a call site wraps a function in a conditional that exists only to protect that function from an absent input, the guard belongs **inside** the function. Every caller repeating the same null-check is the same logic duplicated N times, and the function's signature is lying — it claims to need non-null fields when what it really models is "given this thing, or nothing, produce a path".
+
+Two smells travel together here, and both point at the same fix:
+
+1. **A ternary at the call site whose only job is the absent case.**
+2. **Two or more parameters destructured off the same object.** If `f(thing.id, thing.name)` is the call, `f(thing)` is the signature — otherwise the signature churns the moment a third field is needed, and every call site changes with it. (This is the same principle as the ">2 parameters → pass an object" standard, applied one step earlier.)
+
+```ts
+// BAD — caller owns the guard, and unpacks the object to re-pack it
+const migrationCheckPath = selectedOrganization
+  ? getMigrationCheckPath(selectedOrganization.id, selectedOrganization.name)
+  : '';
+
+export function getMigrationCheckPath(organizationId: string, organizationName: string): string {
+  ...
+}
+
+// GOOD — the function owns its own absent case; caller reads as one line
+const migrationCheckPath = getMigrationCheckPath(selectedOrganization);
+
+export function getMigrationCheckPath(organization: DeleteOrganizationOption | null): string {
+  if (!organization) {
+    return '';
+  }
+  ...
+}
+```
+
+Flag the **call site** (that is where the reader trips), and name the signature you want. When several call sites share the same guard, say so — the duplication is the argument.
+
+> "i think that a better interface is to hide the condition inside the method and pass `selectedOrganization` to `getMigrationCheckPath`. if it is undefined/null return '' and if not, return the path."
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
@@ -808,3 +845,4 @@ Note ordering: a check belongs *before* the build, not in a `prebuild` hook when
 | C-23 | No redundant optional (`?` + `Maybe`/`\| undefined`) | INFO |
 | C-24 | Question changes to fixture DATA, not just its type | WARNING |
 | C-25 | Tooling bump (TS/eslint) needs a build/CI guard | WARNING |
+| C-26 | Push the caller's guard into the callee; pass the object, not its fields | WARNING |

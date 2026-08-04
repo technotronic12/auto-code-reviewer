@@ -14,16 +14,27 @@ Source: 322 comments by technotronic12 across 34 windward-ltd PRs.
 
 Return statements must contain zero logic. Extract all conditionals, mappings, filters, and transformations to named variables above the return.
 
-**Mechanical scan rule** — walk every JSX tree in the `return`. Inside each `{...}` expression container, only these shapes are allowed:
-- A bare identifier: `{items}`, `{label}`
+**Mechanical scan rule** — walk every JSX tree in the `return`. Scan **two** places, not one:
+1. **Children** expression containers: `<div>{...}</div>`
+2. **Prop values**: `disabled={...}`, `to={...}`, `sx={...}`, `label={...}`
+
+A prop value is not exempt because it is "just a prop" — `disabled={!a || !b || c}` is logic in the return exactly like `{a ? b : c}` is.
+
+Inside each `{...}` — child or prop — only these shapes are allowed:
+- A bare identifier: `{items}`, `{label}`, `disabled={isSubmitDisabled}`
 - A member access: `{props.title}`, `{user.name}`
-- A function call to an event handler being passed as a prop: `onClick={handleClick}`
+- A single negation of one of the above: `disabled={!isValid}`
+- A function reference passed as a handler: `onClick={handleClick}`
 
 Everything else is a violation — flag it. Specifically:
 - `{items.map(...)}`, `{items.filter(...)}`, any chained method call → extract to `const mappedItems = ...` above
 - `{a ? b : c}`, `{cond && x}` → extract to a named `const isXxx = ...; const yyyContent = isXxx ? ... : ...`
+- **Compound boolean in a prop** — two or more operands joined by `||` / `&&`, or more than one `!`: `disabled={!isTextValid || !isAcknowledged || isLoading}` → extract to a named `const isConfirmDisabled = ...` above. Name the *concept*, not the operands.
+- **String / whitespace / numeric literals**: `{' '}`, `{"text"}`, `{42}` → a `{' '}` spacer means prose and elements are being hand-composed inside the return; extract the whole message-plus-link fragment to a named variable above.
 - `{(() => { ... })()}` arrow IIFE → extract to a named function above
-- Inline `new X(...)`, object literals, arithmetic, string concatenation → extract
+- Inline `new X(...)`, object literals, template literals, arithmetic, string concatenation → extract
+
+**A changed line that *worsens* an existing expression counts.** `disabled={!isValid || isLoading}` growing to `disabled={!isValid || !isAcknowledged || isLoading}` is a fresh R-01 finding on that line — the diff touched it, and the PR is what pushed it over the threshold. Do not skip it as "pre-existing".
 
 ```tsx
 // BAD
@@ -59,6 +70,38 @@ return (
 );
 ```
 
+```tsx
+// BAD — compound boolean in a prop value
+<Button disabled={!isTextConfirmationValid || !isAcknowledgementSatisfied || isLoading} />
+
+// GOOD — the concept is named, the return just reads it
+const isConfirmDeleteDisabled =
+  !isTextConfirmationValid || !isAcknowledgementSatisfied || isLoading;
+
+<Button disabled={isConfirmDeleteDisabled} />
+```
+
+```tsx
+// BAD — {' '} spacer means prose and elements are hand-composed in the return
+<Alert>
+  <AlertTitle>{TEXT.migrationCheckTitle}</AlertTitle>
+  {TEXT.migrationCheckMessage}{' '}
+  <Link to={migrationCheckPath}>{TEXT.migrationCheckLinkLabel}</Link>
+</Alert>
+
+// GOOD — the composed fragment is named above the return
+const migrationCheckPrompt = (
+  <>
+    {TEXT.migrationCheckMessage} <Link to={migrationCheckPath}>{TEXT.migrationCheckLinkLabel}</Link>
+  </>
+);
+
+<Alert>
+  <AlertTitle>{TEXT.migrationCheckTitle}</AlertTitle>
+  {migrationCheckPrompt}
+</Alert>
+```
+
 > "return should be a stupid return as possible"
 > "In general, we try to minimize the logic in `return`. We want the logic to be visible before"
 > "consider extracting it out of the return statement, it is better to see all logic above the return"
@@ -71,6 +114,12 @@ return (
 **Severity:** CRITICAL | **Category:** Structure
 
 Long JSX returns (~40+ lines) must be split. Each sub-component gets its own file, interface, and test file.
+
+**Mandatory measurement — do not eyeball this.** For every changed `.tsx` containing a `return (`, count the lines from `return (` to its matching `);`. If the count exceeds **40**, flag R-02 as CRITICAL anchored at the `return (` line (or the nearest changed line inside the return, so the comment lands in the diff), and name the specific sections that should become their own files.
+
+**Flag it even when most of the return is pre-existing.** The trigger is: the PR added lines to a return that is now over the threshold. "Only 33 of these 93 lines are mine" is not a defence — the PR made an already-too-long return longer, and the author is the one holding the context to split it. Reviewing only the added lines is how a 40-line return becomes a 200-line return over six PRs, each individually "small".
+
+This is a **separate finding from R-01/R-03.** Extracting one inline conditional block (R-01) does not answer "this whole return is too long" (R-02). Report both when both hold, and make the R-02 comment about total length with a concrete list of extraction candidates.
 
 ```tsx
 // BAD — 200-line return with inline forms, dialogs, tables
@@ -448,12 +497,39 @@ expect(screen.queryByTestId(TEST_ID.resetButton)).not.toBeInTheDocument();
 
 ---
 
+### R-20: Render wrappers must match the sibling test files
+**Severity:** WARNING | **Category:** Testing
+
+When a changed test file introduces or changes a render wrapper — `MemoryRouter` / `HashRouter` / `BrowserRouter`, `AdminContext`, a theme or store `Provider`, a custom `renderWithX` helper — compare it against the other `*.test.tsx` files in the **same directory** (and the repo's shared test utils). If this file is the only one using a different wrapper, ask *"why this wrapper here?"* — one comment at the wrapper line.
+
+Two reasons this matters beyond consistency:
+1. **The wrapper can change what the test asserts.** A `HashRouter` makes every link's `href` render as `#/path`; a `MemoryRouter` renders `/path`. A test that asserts `href` is then asserting a property of the wrapper the test itself chose, not of the component.
+2. **A shared wrapper is where cross-cutting setup lives.** Diverging silently opts out of it.
+
+Verify before flagging: check what the app actually mounts (e.g. react-admin's `<Admin>` creates a **HashRouter** by default) so the comment asks the right question. A wrapper that mirrors production but diverges from every sibling is still worth a comment — the divergence needs a reason recorded, and if it is the *correct* wrapper, the siblings are the ones that are wrong.
+
+```tsx
+// SUSPECT — the only HashRouter in a directory where 4 sibling tests use MemoryRouter
+render(
+  <HashRouter>
+    <DeleteOrganizationConfirmDialog {...defaultProps} />
+  </HashRouter>
+);
+expect(link).toHaveAttribute('href', `#${migrationCheckPath}`);  // '#' comes from the wrapper
+
+// BETTER — match the siblings, or say in the PR why this one differs
+```
+
+> "why?" (on a `<HashRouter>` wrapper, where every other test in the repo used `MemoryRouter`)
+
+---
+
 ## Quick Reference
 
 | ID | Rule | Severity |
 |----|------|----------|
-| R-01 | Keep return statements stupid | CRITICAL |
-| R-02 | Break long returns into components | CRITICAL |
+| R-01 | Keep return statements stupid (children **and** prop values) | CRITICAL |
+| R-02 | Break long returns into components (measure: >40 lines) | CRITICAL |
 | R-03 | Each component in its own file | WARNING |
 | R-04 | Group hook calls together | INFO |
 | R-05 | Extract logic to named functions | WARNING |
@@ -471,5 +547,6 @@ expect(screen.queryByTestId(TEST_ID.resetButton)).not.toBeInTheDocument();
 | R-17 | No redundant return types on callbacks | INFO |
 | R-18 | Tests shouldn't be async unless needed | INFO |
 | R-19 | Question unnecessary `waitFor` / `act` / `findBy` | WARNING |
+| R-20 | Render wrappers must match the sibling test files | WARNING |
 
-> See also: **REVIEW-RULES-COMMON.md** for C-01 through C-12 (types, naming, cleanup, testing basics)
+> See also: **REVIEW-RULES-COMMON.md** for C-01 through C-25 (types, naming, cleanup, testing basics)

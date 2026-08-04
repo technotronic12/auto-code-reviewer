@@ -265,12 +265,25 @@ If the PR changes any test files (`*.test.*`, `*.spec.*`), discover the shared m
 
 Skip this prefetch entirely when the PR has no test-file changes.
 
-**Parallelization:** Steps (a) through (h) are independent — run as many in parallel as possible. Specifically:
+**i) Sibling test render wrappers:**
+If the PR changes any test files, collect the render wrappers used by the *unchanged* sibling tests so Agent 1 can apply R-20 (render wrappers must match the siblings). Without this data R-20 has nothing to compare against.
+
+For each directory containing a changed test file, list its sibling test files and extract their wrappers:
+```
+for f in $(git ls-files '<dir>/*.test.tsx' '<dir>/*.test.ts'); do
+  echo "$f -> $(grep -oh 'HashRouter\|MemoryRouter\|BrowserRouter\|TestMemoryRouter\|AdminContext\|renderWith[A-Za-z]*' "$f" | sort -u | tr '\n' ' ')"
+done
+```
+Widen to the whole repo when a directory has fewer than two sibling tests — a single sibling is not a convention. Store as `siblingTestWrappers` — a list of `{ file, wrappers[] }`, and note which wrapper is the repo-wide majority.
+
+Skip this prefetch entirely when the PR has no test-file changes.
+
+**Parallelization:** Steps (a) through (i) are independent — run as many in parallel as possible. Specifically:
 - File reads (a) can all be parallel
 - Git history (b) and git blame (c) can run in parallel per file
 - PR comment fetches (d) can run in parallel per file
 - CLAUDE.md discovery (e) can run alongside everything else
-- Shared-mock provider discovery (h) runs alongside everything else when the PR touches tests
+- Shared-mock provider discovery (h) and sibling-wrapper discovery (i) run alongside everything else when the PR touches tests
 
 ### Step 4: Launch Parallel Analysis Agents
 
@@ -284,7 +297,9 @@ Launch **2 agents in parallel** using the `Agent` tool. Both agents receive all 
 - Git history per file (`gitHistory[file]`)
 - Git blame per file (`gitBlame[file]`)
 - Previous PR comments per file (`prComments[file]`)
-- CLAUDE.md files (`claudeMdFiles[]`)- Shared mock providers (`sharedMocks[]`) — only when PR has test-file changes
+- CLAUDE.md files (`claudeMdFiles[]`)
+- Shared mock providers (`sharedMocks[]`) — only when PR has test-file changes
+- Sibling test render wrappers (`siblingTestWrappers[]`) — only when PR has test-file changes
 
 #### Agent 1: Windward Rules Analysis (model: sonnet)
 
@@ -320,6 +335,10 @@ You are a code review agent. Analyze the following PR diff against coding rules.
 {if sharedMocks is non-empty: "The following shared mock providers exist in the repo. If a changed test file defines a local fixture for one of these entities, flag C-20 (WARNING) and suggest importing from the shared path instead.\n" then for each entry: "### <path>\nExports: <comma-joined exportedNames>\n```ts\n<content>\n```"}
 {if sharedMocks is empty AND PR has test changes: "No shared mock providers found at tests/mocks/ or src/tests/mocks/. If a changed test file creates fixtures for common entities (User, Account, Organization, etc.), flag C-20 (WARNING) suggesting the author CREATE a shared provider rather than defining inline."}
 
+## Sibling Test Render Wrappers (apply R-20)
+{if siblingTestWrappers is non-empty: "Render wrappers used by the UNCHANGED sibling test files, and the repo-wide majority wrapper. If a changed test file mounts a wrapper that no sibling uses, flag R-20 (WARNING) at the wrapper line and ask why. Call out when the wrapper choice changes what the test asserts (e.g. HashRouter makes href render as '#/path').\n" then "Repo majority: <majority wrapper>\n" then for each entry: "- <file> -> <comma-joined wrappers>"}
+{if siblingTestWrappers is empty AND PR has test changes: "No sibling test files found to compare against — skip R-20."}
+
 ## Rules
 {rulesCommon text}
 {rulesBackend text if applicable}
@@ -331,22 +350,38 @@ You are a code review agent. Analyze the following PR diff against coding rules.
 For each file in the diff:
 1. Use the full file contents provided above (not just the diff) to understand context
 2. Focus on changed lines — only flag issues on lines added or modified in the PR
-3. Check architecture rules (R-01 through R-10, C-04 through C-08, C-13, C-14): structure, decomposition, layer separation, file placement, error handling
+3. Check architecture rules (R-01 through R-10, C-04 through C-08, C-13, C-14, C-26): structure, decomposition, layer separation, file placement, error handling, call-site guards
 4. New file placement check: For every new file in the PR, ask: "does this file belong in this directory?" Apply R-09.
 
 #### Pass 1a: JSX expression-container scan (frontend only)
-For every changed `.tsx` component with a `return (...)` JSX tree, walk every `{...}` expression container inside the JSX. Only these shapes are allowed:
-- Bare identifier: `{items}`, `{label}`
+For every changed `.tsx` component with a `return (...)` JSX tree, walk every `{...}` expression container. **Scan BOTH children and prop values** — a prop value is not exempt for being a prop:
+- Children: `<div>{...}</div>`
+- Prop values: `disabled={...}`, `to={...}`, `label={...}`, `sx={...}`
+
+Only these shapes are allowed:
+- Bare identifier: `{items}`, `{label}`, `disabled={isSubmitDisabled}`
 - Member access: `{props.title}`
+- A single negation of either: `disabled={!isValid}`
 - Event-handler prop: `onClick={handleClick}` (function reference being passed)
 
 **Anything else is a R-01 violation** — flag it inline at the line of the violating `{...}`:
 - `{items.map(...)}`, `{items.filter(...)}`, any chained method call
 - `{a ? b : c}`, `{cond && x}`
+- **Compound boolean in a prop** — ≥2 operands joined by `||`/`&&`, or more than one `!`: `disabled={!isTextValid || !isAcknowledged || isLoading}`. Suggest a named `const` for the *concept*.
+- **String / whitespace / numeric literals** — `{' '}`, `{"text"}`, `{42}`. A `{' '}` spacer means prose and elements are hand-composed inline; suggest extracting the whole fragment to a named variable.
 - Inline arrow IIFEs `{(() => {...})()}`
-- Inline `new X(...)`, object literals, arithmetic, string concatenation
+- Inline `new X(...)`, object literals, template literals, arithmetic, string concatenation
 
 Do not aggregate these — a `.map()` inside JSX is a per-line WARNING/CRITICAL even if there are multiple in the same return.
+
+**A changed line that worsens an existing expression counts.** If the diff grew `disabled={!a || b}` into `disabled={!a || !b || c}`, that is a fresh R-01 finding on that line. Do not skip it as pre-existing — the PR touched it and pushed it over.
+
+#### Pass 1a-bis: Return-length measurement (frontend only) — MANDATORY, do not eyeball
+For every changed `.tsx` containing a `return (`, **count** the lines from `return (` to its matching `);`. If the count is **>40**, emit an R-02 CRITICAL finding anchored at a changed line inside that return (so the comment lands in the diff), naming the specific sections that should become their own files.
+
+- **Flag it even when most of the return is pre-existing.** The trigger is "the PR added lines to a return that is now over 40". "Only 33 of these 93 lines are mine" is not a defence — reviewing only added lines is how a 40-line return grows to 200 over six individually-small PRs.
+- **This is separate from any R-01 or R-03 finding in the same return.** Extracting one inline conditional block does not answer "the whole return is too long". Report both when both hold; the R-02 comment must be about total length with a concrete extraction list.
+- Report the measured number in the finding (e.g. "this return is 93 lines") — it makes the finding checkable instead of a matter of taste.
 
 #### Pass 1b: React hooks per-call-site scrutiny (frontend only)
 Enumerate every `useMemo(`, `useCallback(`, and `useEffect(` on changed lines. For each one, apply R-12: flag inline when the wrapped computation is a single trivial statement and the dependency array is small/stable. **Each hook gets its own inline comment** — do not roll multiple hooks into a body note even when the same pattern repeats across files.
@@ -368,17 +403,29 @@ For every changed `*.mock.*` / `__mocks__/` file, look at **value** changes (fie
 #### Pass 1g: Tooling-bump guard (package.json only)
 If the diff bumps a compiler/linter in `package.json` (`typescript`, `eslint`, `@typescript-eslint/*`), apply C-25: check the `scripts` block for a `typecheck` / `tsc --noEmit` (or `lint`) step and whether CI runs it. If absent, flag WARNING — "add a build/CI guard so this class of error can't creep back". Especially when the PR also fixes a batch of errors the bump exposed (that batch accumulated *because* nothing enforced the check).
 
+#### Pass 1h: Call-site guard scan (ALL files)
+Enumerate every changed line where a ternary or `&&` guards a function call whose only purpose is handling the absent input — `const x = thing ? f(thing.a, thing.b) : '';` / `thing && f(thing.id)`. Apply C-26: flag the **call site** and name the signature you want (`f(thing)` with the guard inside `f`). Flag hardest when:
+- Two or more arguments are destructured off the same object (`f(thing.id, thing.name)` should be `f(thing)`) — the signature churns the moment a third field is needed.
+- More than one call site repeats the same guard — the duplication is the argument.
+
+#### Pass 1i: Test render-wrapper consistency (test files only)
+For every changed test file, extract the render wrapper(s) it mounts — `MemoryRouter` / `HashRouter` / `BrowserRouter`, `AdminContext`, theme/store `Provider`, custom `renderWithX` helpers. Compare against `siblingTestWrappers` (prefetch step (i)). If the changed file is the only one in its directory using a given wrapper, apply R-20: ask *"why this wrapper here?"* at the wrapper line.
+
+Call out when the wrapper choice **changes what the test asserts** — e.g. a `HashRouter` makes `href` render as `#/path` where a `MemoryRouter` renders `/path`, so an `href` assertion becomes an assertion about the test's own wrapper. Do not claim the wrapper is wrong without evidence; the finding is that an undocumented divergence needs a recorded reason (and if the divergent wrapper is the correct one, the siblings are what need fixing).
+
 ### Pass 2: Naming & Conventions (line-by-line on declarations)
 For each file, scan every `const`, `let`, `function`, `interface`, `type`, and `class` declaration on changed lines:
 5. Check naming rules (C-01, C-03, C-10, C-11, C-16, C-17, C-20, R-11, R-13, R-22): no abbreviations, descriptive names, correct casing, proper types, file suffixes, schema naming, shared-mock reuse
-6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits), C-20 (shared mock provider reuse using `sharedMocks` data), C-21 (question every mock — Pass 1d), and C-09 (a repeated `render(...)`/execution call across ≥2 `it` blocks must move into `beforeEach`, even when a `beforeEach` already exists for other setup).
+6. For test files specifically: audit each `const` declaration for mock prefix, descriptive name, type match. Also check C-15 (it.each limits), C-20 (shared mock provider reuse using `sharedMocks` data), C-21 (question every mock — Pass 1d), R-20 (render wrapper matches siblings — Pass 1i), and C-09 (a repeated `render(...)`/execution call across ≥2 `it` blocks must move into `beforeEach`, even when a `beforeEach` already exists for other setup).
 7. Record findings with: rule ID, severity, file path, line number, issue description, code snippet, suggested fix
 
 ### Constraints
 - Do NOT use any tools — all data is provided above
-- Do NOT flag issues on unchanged code
+- Do NOT flag issues on unchanged code. **Two explicit exceptions**, because they are size/consistency rules whose trigger is the state of the whole unit after the PR, not the individual line:
+  - **R-02 (return length)** — if the PR added lines to a return that now exceeds 40 lines, flag it even though most of the return is pre-existing. Measure the whole return, not the added slice.
+  - **R-01 (worsened expression)** — if the diff made an existing expression more complex (added an operand to a boolean, another clause to a ternary), that line is changed and in scope.
 - Do NOT flag the same issue multiple times on adjacent lines — consolidate (EXCEPTIONS: comments (C-04), mocks (C-21), type assertions/`as`/`!` (C-22), hooks (R-12), and JSX expression violations (R-01) are flagged **one finding per occurrence**, never consolidated)
-- Do NOT flag issues that are clearly intentional patterns in the codebase
+- Do NOT flag issues that are clearly intentional patterns in the codebase. **"Intentional" means demonstrated by the surrounding code, not merely plausible to you.** Before dismissing something as an established pattern, check that sibling files actually do it — if the changed file is the *only* one doing it, that is divergence (R-20), not convention. A pattern the author introduced in this very PR is never "the codebase's pattern".
 - **Do NOT invent exceptions to strict house rules.** C-04 (comments), C-13 (try-catch), C-21 (mocks), and C-22 (type assertions) are strict: when you find a violation, flag it and let the author justify — never soften it to INFO, consolidate it into a single summary note, or skip it because it "seems defensible", "explains the why", "adds useful context", or "the PR description already justifies it". The house style treats a needed comment / unquestioned mock / unexplained cast as a smell regardless of how reasonable it looks. If you catch yourself writing a rationale for why a violation is acceptable, that IS the signal to flag it.
 - **C-06 gate**: Only flag new `.js` files (C-06) when `projectSupportsTypeScript` is `true`. If the project is JS-only, new `.js` files are expected and should NOT be flagged.
 - Cross-file consistency: When you find a pattern violation in one file, scan ALL other changed files for the same pattern
@@ -824,9 +871,12 @@ Classify each finding as:
 | R-11/R-07 (inline type → interface) | ✅ Auto | Add interface above function + update signature |
 | R-12/R-06 (add return types) | ✅ Auto | Append return type to function signature |
 | C-09 (extract to beforeEach), C-10 (mock prefix) | ✅ Auto | Test restructuring with clear pattern |
+| R-01 compound boolean / literal in JSX (prop or child) | ✅ Auto | Hoist to a named `const` above the return, replace the expression with the name |
 | R-01 (each step a function), R-02 (split functions) | ⚠️ Manual | Requires judgment on decomposition |
 | R-06/R-07 (service layer, DAL) | ⚠️ Manual | Architectural — describe the change |
 | R-15 (mock abstraction level) | ⚠️ Manual | Context-dependent |
+| R-20 (render wrapper divergence) | ⚠️ Manual | Swapping the wrapper can change assertions — author must confirm intent |
+| C-26 (push guard into callee) | ⚠️ Manual | Changes a signature and every call site |
 | Agent 2 findings with clear fix suggestion | ✅ Auto | Apply the suggested fix |
 | Agent 2 findings without fix (contextual) | ⚠️ Manual | Describe what to change |
 
